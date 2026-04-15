@@ -5,6 +5,8 @@ Build a structured evaluation pipeline that compares 5 model
 configurations using cross-validation with ColumnTransformer + Pipeline.
 """
 
+
+
 import pandas as pd
 import numpy as np
 from sklearn.model_selection import cross_validate, StratifiedKFold, train_test_split
@@ -30,8 +32,29 @@ def load_and_prepare(filepath="data/telecom_churn.csv"):
         Tuple of (X, y) where X is a DataFrame of features
         and y is a Series of the target (churned).
     """
-    # TODO: Load CSV, drop customer_id, separate features and target
-    pass
+    df = pd.read_csv(filepath)
+
+    target_col = "churned"
+
+    df = df.drop(columns=["customer_id"])
+    if df[target_col].dtype == "object":
+        df[target_col] = df[target_col].map({"No": 0, "Yes": 1})
+    X = df[NUMERIC_FEATURES + CATEGORICAL_FEATURES]
+    expected_features = NUMERIC_FEATURES + CATEGORICAL_FEATURES
+
+    missing = [col for col in expected_features if col not in df.columns]
+
+    if missing:
+      print(f"Warning: The following expected features are missing from the data: {missing}")
+      return None
+
+    X = df[expected_features]
+    y = df[target_col]
+
+
+   
+    return X, y
+
 
 
 def build_preprocessor():
@@ -41,10 +64,16 @@ def build_preprocessor():
         ColumnTransformer that scales numeric features and
         one-hot encodes categorical features.
     """
-    # TODO: Create a ColumnTransformer with StandardScaler for numeric
-    #       and OneHotEncoder for categorical columns
-    pass
+    OneHotEncoder(drop='first', handle_unknown='ignore' )
 
+    
+    preprocessor = ColumnTransformer(
+        transformers=[
+            ("num", StandardScaler(), NUMERIC_FEATURES),
+            ("cat", OneHotEncoder(drop='first', handle_unknown='ignore'), CATEGORICAL_FEATURES)
+        ]
+    )
+    return preprocessor
 
 def define_models():
     """Define the 5 model configurations to compare.
@@ -57,13 +86,33 @@ def define_models():
     Returns:
         Dictionary mapping model name to (preprocessor, model) Pipeline.
     """
-    # TODO: Create 5 Pipelines, each using the preprocessor + a model:
-    #   1. "LogReg_default" — LogisticRegression with default C
-    #   2. "LogReg_L1" — LogisticRegression with C=0.1, penalty='l1', solver='saga'
-    #   3. "RidgeClassifier" — RidgeClassifier
-    #   4. "Dummy_most_frequent" — DummyClassifier(strategy='most_frequent')
-    #   5. "Dummy_stratified" — DummyClassifier(strategy='stratified', random_state=42)
-    pass
+   
+    preprocessor = build_preprocessor()
+
+    models = {
+        "dummy_most_frequent": Pipeline([
+            ("preprocessor", preprocessor),
+            ("model", DummyClassifier(strategy="most_frequent"))
+        ]),
+        "dummy_stratified": Pipeline([
+            ("preprocessor", preprocessor),
+            ("model", DummyClassifier(strategy="stratified", random_state=42))
+        ]),
+        "logistic_regression": Pipeline([
+            ("preprocessor", preprocessor),
+            ("model", LogisticRegression(random_state=42, max_iter=1000 , class_weight='balanced' ,solver='lbfgs'))
+        ]),
+        "ridge_classifier": Pipeline([
+            ("preprocessor", preprocessor),
+            ("model", RidgeClassifier(random_state=42, class_weight='balanced'))
+        ]),
+        "logReg_L1": Pipeline([
+            ("preprocessor", preprocessor),
+            ("model", LogisticRegression(C=0.1, l1_ratio=1, solver='saga', random_state=42 , max_iter=1000 , class_weight='balanced'))
+        ])
+    }
+    return models
+
 
 
 def evaluate_models(models, X, y, cv=5, random_state=42):
@@ -80,31 +129,61 @@ def evaluate_models(models, X, y, cv=5, random_state=42):
         DataFrame with columns: model, accuracy_mean, accuracy_std,
         precision_mean, recall_mean, f1_mean.
     """
-    # TODO: Loop over models, run cross_validate with scoring metrics,
-    #       collect results into a DataFrame
-    pass
+    cv_results = []
+    skf = StratifiedKFold(n_splits=cv, shuffle=True, random_state=random_state)
+
+    for name, pipeline in models.items():
+        scores = cross_validate(pipeline, X, y, cv=skf,
+                                scoring=["accuracy", "precision", "recall", "f1"],
+                                return_train_score=False)
+        cv_results.append({
+            "model": name,
+            "accuracy_mean": scores["test_accuracy"].mean(),
+            "accuracy_std": scores["test_accuracy"].std(),
+            "precision_mean": scores["test_precision"].mean(),
+            "recall_mean": scores["test_recall"].mean(),
+            "f1_mean": scores["test_f1"].mean()
+        })
+
+    results_df = pd.DataFrame(cv_results)
+    return results_df
 
 
-def final_evaluation(pipeline, X_train, X_test, y_train, y_test):
-    """Train a pipeline on full training data and evaluate on the held-out test set.
+from sklearn.metrics import make_scorer, precision_score, recall_score, f1_score
 
-    Use this on the best model from Task 4 as a final sanity check — the
-    test-set metrics should be close to the CV estimates if the model
-    generalizes. If they diverge substantially, the CV estimates were
-    optimistic and you should investigate.
+def evaluate_models(models, X, y, cv=5, random_state=42):
+    cv_results = []
+    skf = StratifiedKFold(n_splits=cv, shuffle=True, random_state=random_state)
 
-    Args:
-        pipeline: An unfitted sklearn Pipeline (one entry from define_models).
-        X_train, X_test: Feature DataFrames (train and held-out test).
-        y_train, y_test: Target Series (train and held-out test).
+    # Custom scoring to avoid warnings
+    scoring = {
+        "accuracy": "accuracy",
+        "precision": make_scorer(precision_score, zero_division=0),
+        "recall": make_scorer(recall_score, zero_division=0),
+        "f1": make_scorer(f1_score, zero_division=0),
+    }
 
-    Returns:
-        Dictionary with keys: 'accuracy', 'precision', 'recall', 'f1'.
-    """
-    # TODO: Fit the pipeline on (X_train, y_train), predict on X_test,
-    #       compute and return the 4 metrics as a dictionary
-    pass
+    for name, pipeline in models.items():
+        scores = cross_validate(
+            pipeline,
+            X,
+            y,
+            cv=skf,
+            scoring=scoring,
+            return_train_score=False
+        )
 
+        cv_results.append({
+            "model": name,
+            "accuracy_mean": scores["test_accuracy"].mean(),
+            "accuracy_std": scores["test_accuracy"].std(),
+            "precision_mean": scores["test_precision"].mean(),
+            "recall_mean": scores["test_recall"].mean(),
+            "f1_mean": scores["test_f1"].mean(),
+        })
+
+    results_df = pd.DataFrame(cv_results).sort_values(by="f1_mean", ascending=False)
+    return results_df
 
 def recommend_model(results_df):
     """Print a recommendation based on the results.
@@ -116,6 +195,21 @@ def recommend_model(results_df):
     print(results_df.to_string(index=False))
     print("\n=== Recommendation ===")
     print("Write your recommendation in the PR description.")
+
+
+def final_evaluation(pipeline, X_train, X_test, y_train, y_test):
+    """Train a pipeline on full training data and evaluate on the held-out test set."""
+    pipeline.fit(X_train, y_train)
+    y_pred = pipeline.predict(X_test)
+
+    from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score
+    metrics = {
+        "accuracy": accuracy_score(y_test, y_pred),
+        "precision": precision_score(y_test, y_pred, zero_division=0),
+        "recall": recall_score(y_test, y_pred, zero_division=0),
+        "f1": f1_score(y_test, y_pred, zero_division=0)
+    }
+    return metrics
 
 
 if __name__ == "__main__":
@@ -140,8 +234,26 @@ if __name__ == "__main__":
                 recommend_model(results)
 
                 # Task 5: final evaluation on the held-out test set.
-                # TODO: Select the best model from the results DataFrame
-                #       (e.g., highest f1_mean among non-dummy rows), look it
-                #       up in the models dict, call final_evaluation with the
-                #       split, and print the final test-set metrics. Compare
-                #       them to the CV estimates.
+                # Select the best model based on highest F1 score among non-dummy models
+                non_dummy_results = results[
+                    ~results["model"].str.contains("dummy", case=False)
+                ].copy()
+
+                best_model_name = non_dummy_results.sort_values(
+                    by="f1_mean", ascending=False
+                ).iloc[0]["model"]
+
+                best_pipeline = models[best_model_name]
+                test_metrics = final_evaluation(
+                    best_pipeline, X_train, X_test, y_train, y_test
+                )
+
+                print("\n=== Final Evaluation on Held-Out Test Set ===")
+                print(f"Best model selected from CV: {best_model_name}")
+
+                cv_row = results[results["model"] == best_model_name].iloc[0]
+                print("\nCV estimates vs Test metrics:")
+                print(f"CV accuracy_mean:  {cv_row['accuracy_mean']:.4f} | Test accuracy:  {test_metrics['accuracy']:.4f}")
+                print(f"CV precision_mean: {cv_row['precision_mean']:.4f} | Test precision: {test_metrics['precision']:.4f}")
+                print(f"CV recall_mean:    {cv_row['recall_mean']:.4f} | Test recall:    {test_metrics['recall']:.4f}")
+                print(f"CV f1_mean:        {cv_row['f1_mean']:.4f} | Test f1:        {test_metrics['f1']:.4f}")
